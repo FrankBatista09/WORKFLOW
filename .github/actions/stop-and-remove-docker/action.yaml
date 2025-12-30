@@ -1,0 +1,20 @@
+name: "Stop and remove container running the app"
+description: "Detiene y borra el contenedor corriendo la aplicacion"
+
+inputs:
+  container_name:
+    description: "Nombre del contenedor"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Stop Docker container
+      shell: powershell
+      run: |
+        docker stop ${{ inputs.container_name }}
+
+    - name: Delete container
+      shell: powershell
+      run: |
+        docker rm ${{ inputs.container_name }}

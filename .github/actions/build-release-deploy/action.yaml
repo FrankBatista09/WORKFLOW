@@ -1,0 +1,157 @@
+name: "Build Release Artifact"
+description: "Restaura, compila y publica el proyecto para despliegue (Release mode)."
+
+inputs:
+  solution_path: 
+    description: "Ruta a la solucion"
+    required: true
+  project_type: 
+    description: "Tipo de proyecto (dotnet, dotnet-framework, vue)"
+    required: true
+  project_path: 
+    description: "Ruta al .csproj"
+    required: true
+  output_path:
+    required: false
+    default: ${{ github.workspace }}/publish/${{ matrix.project_name }}
+  wwwrootpath:
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+    # =====================================================
+    # BUILD VUE.JS
+    # =====================================================
+    - name: Build Vue.js app
+      if: ${{ inputs.project_type == 'vue' }}
+      shell: powershell
+      run: |
+        Write-Host "Building Vue.js application..."
+        cd "${{ inputs.project_path }}"
+
+        node -v
+        npm -v
+
+        npm ci
+        npm run dist
+
+        # ===============================
+        # VALIDAR WWWROOTPATH
+        # ===============================
+        if ([string]::IsNullOrWhiteSpace("${{ inputs.wwwrootpath }}")) {
+          Write-Error "Para project_type=vue debes especificar wwwrootpath"
+          exit 1
+        }
+
+        $workspace = $env:GITHUB_WORKSPACE
+        $webProjectRoot = Join-Path $workspace "${{ inputs.wwwrootpath }}"
+        $webWwwroot     = Join-Path $webProjectRoot "wwwroot"
+
+        Write-Host "Workspace: $workspace"
+        Write-Host "Resolved web project root: $webProjectRoot"
+        Write-Host "Resolved wwwroot: $webWwwroot"
+
+        if (-not (Test-Path $webWwwroot)) {
+          Write-Error "No se encontró wwwroot en: $webWwwroot"
+          exit 1
+        }
+
+        # ===============================
+        # PERSISTIR WWWROOT
+        # ===============================
+        $vueCompiledRoot    = "C:\vue-compiled"
+        $vueCompiledWwwroot = Join-Path $vueCompiledRoot "wwwroot"
+
+        if (Test-Path $vueCompiledRoot) {
+          Remove-Item -Recurse -Force $vueCompiledRoot
+        }
+
+        New-Item -ItemType Directory -Path $vueCompiledRoot | Out-Null
+
+        Write-Host "Persisting Vue wwwroot to $vueCompiledWwwroot"
+        Copy-Item -Recurse -Force $webWwwroot $vueCompiledWwwroot
+
+        Write-Host "Vue build stored in C:\vue-compiled"
+
+    # =====================================================
+    # BUILD .NET / .NET CORE (WITH OPTIONAL VUE)
+    # =====================================================
+    - name: Build .NET / .NET Core
+      if: ${{ inputs.project_type == 'dotnet' }}
+      shell: powershell
+      run: |
+        $vueCompiledWwwroot = "C:\vue-compiled\wwwroot"
+
+        $projectPath   = "${{ inputs.project_path }}"
+        $projectDir    = Split-Path $projectPath -Parent
+        $projectWwwroot = Join-Path $projectDir "wwwroot"
+
+        if (Test-Path $vueCompiledWwwroot) {
+          Write-Host "▶ Vue assets detected. Injecting into project wwwroot..."
+
+          if (Test-Path $projectWwwroot) {
+            Remove-Item -Recurse -Force $projectWwwroot
+          }
+
+          Copy-Item -Recurse -Force $vueCompiledWwwroot $projectWwwroot
+          Write-Host "Vue wwwroot injected"
+        }
+        else {
+          Write-Host "No Vue assets detected. Continuing normally."
+        }
+
+        dotnet restore "${{ inputs.project_path }}"
+        dotnet build "${{ inputs.project_path }}" -c Release --no-restore --verbosity minimal
+        dotnet publish "${{ inputs.project_path }}" -c Release -o "${{ inputs.output_path }}" --no-build --verbosity minimal
+
+        if (Test-Path "C:\vue-compiled") {
+          Write-Host "Cleaning C:\vue-compiled"
+          Remove-Item -Recurse -Force "C:\vue-compiled"
+        }
+
+        Write-Host ".NET build completed"
+
+    # =====================================================
+    # BUILD .NET FRAMEWORK (WITH OPTIONAL VUE)
+    # =====================================================
+    - name: Build .NET Framework
+      if: ${{ inputs.project_type == 'dotnet-framework' }}
+      shell: powershell
+      run: |
+        $vueCompiledWwwroot = "C:\vue-compiled\wwwroot"
+
+        $projectPath    = "${{ inputs.project_path }}"
+        $projectDir     = Split-Path $projectPath -Parent
+        $projectWwwroot = Join-Path $projectDir "wwwroot"
+
+        if (Test-Path $vueCompiledWwwroot) {
+          Write-Host "Vue assets detected. Injecting into project wwwroot..."
+
+          if (Test-Path $projectWwwroot) {
+            Remove-Item -Recurse -Force $projectWwwroot
+          }
+
+          Copy-Item -Recurse -Force $vueCompiledWwwroot $projectWwwroot
+          Write-Host "Vue wwwroot injected"
+        }
+        else {
+          Write-Host "No Vue assets detected. Continuing normally."
+        }
+
+        nuget restore "${{ inputs.solution_path }}"
+
+        msbuild "${{ inputs.project_path }}" `
+          /t:WebPublish `
+          /p:Configuration=Release `
+          /p:WebPublishMethod=FileSystem `
+          /p:PublishUrl="${{ inputs.output_path }}" `
+          /p:DeleteExistingFiles=false `
+          /verbosity:minimal
+
+        if (Test-Path "C:\vue-compiled") {
+          Write-Host "Cleaning C:\vue-compiled"
+          Remove-Item -Recurse -Force "C:\vue-compiled"
+        }
+
+        Write-Host ".NET Framework build completed"

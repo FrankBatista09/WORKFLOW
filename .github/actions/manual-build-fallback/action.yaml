@@ -1,0 +1,28 @@
+name: "CodeQL Manual Build Fallback"
+description: "Construye la solución completa cuando CodeQL autobuild falla"
+
+inputs:
+  solution_path:
+    description: "Ruta al archivo .sln principal"
+    required: true
+    type: string
+  solution_isFramework:
+    description: "Indica si la solución usa .NET Framework (true) o .NET Core/5+ (false)"
+    required: true
+    type: string
+
+runs:
+  using: "composite"
+  steps:
+    - name: Build .NET Framework solution
+      if: ${{ inputs.solution_isFramework == 'true' }}
+      uses:  GBS-International-Inc/WorkFlows_Templates/.github/actions/build-dotnet-framework@Production
+      with:
+        solution_path: ${{ inputs.solution_path }}
+        project_path: ${{ inputs.solution_path }}
+
+    - name: Build .NET Core/5+ solution
+      if: ${{ inputs.solution_isFramework == 'false' }}
+      uses:  GBS-International-Inc/WorkFlows_Templates/.github/actions/build-dotnet@Production
+      with:
+        project_path: ${{ inputs.solution_path }}

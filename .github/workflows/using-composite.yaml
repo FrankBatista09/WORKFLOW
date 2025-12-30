@@ -1,0 +1,207 @@
+name: "IIS WebDeploy Incremental (Multi-Project with Subfolders)"
+
+on:
+  workflow_call:
+    inputs:
+      projects_json:
+        required: true
+        type: string
+      runner_tag:
+        required: true
+        type: string
+      e2e_tests_json:
+        required: false
+        type: string
+      skip_items_json:
+        required: false
+        type: string
+      e2e_smoke_tests_json:
+        required: false
+        type: string
+      branch_name:                    
+        required: true
+        type: string
+
+jobs:
+  # =======================================
+  # BUILD PROJECTS
+  # =======================================
+  build_projects:
+    name: "Build Projects"
+    runs-on:
+      group: Code-runners
+    strategy:
+      matrix: ${{ fromJson(inputs.projects_json) }}
+      max-parallel: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: "Build with composite action (isolated output)"
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/build-release-deploy@Production
+        with:
+          solution_path: ${{ matrix.solution_path }}
+          project_path: ${{ matrix.project_path }}
+          project_type: ${{ matrix.project_type }}
+          output_path: ${{ github.workspace }}/publish/${{ matrix.project_name }}
+          wwwrootpath: ${{ matrix.wwwrootpath }}
+
+      - name: "Upload Artifact (per project)"
+        uses: actions/upload-artifact@v3
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        with:
+          name: ${{ matrix.project_name }}
+          path: ${{ github.workspace }}/publish/${{ matrix.project_name }}
+
+  # =======================================
+  # DEPLOY TO TEST SITE
+  # =======================================
+  deploy_to_site_test:
+    name: "Deploy to Testing Site in IIS"
+    needs: build_projects
+    runs-on: [self-hosted, windows, x64, iis-dev]
+    strategy:
+      matrix: ${{ fromJson(inputs.projects_json) }}
+      max-parallel: 1
+    steps:
+      - name: "Skip deploy to test IIS site"
+        if:  ${{ inputs.branch_name == 'Development' || !contains(inputs.projects_json, 'deploy_testing_path')}}
+        run: |
+          Write-Host "Skipping deploy to test IIS site."
+
+      - name: "Checkout repository"
+        if: ${{ contains(inputs.projects_json, 'deploy_testing_path') && inputs.branch_name == 'Integration/send2' }}
+        uses: actions/checkout@v4
+ 
+      - name: "Download Artifact (specific project)"
+        if: ${{ contains(inputs.projects_json, 'deploy_testing_path') && inputs.branch_name == 'Integration/send2' }}
+        uses: actions/download-artifact@v3
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        with:
+          name: ${{ matrix.project_name }}
+          path: ${{ github.workspace }}/artifact/${{ matrix.project_name }}
+
+      - name: "Deploy to Test IIS Site"
+        if: ${{ contains(inputs.projects_json, 'deploy_testing_path') && inputs.branch_name == 'Integration/send2' }}
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/deploy-to-iis@Production
+        with:
+          project_name: ${{ matrix.project_name }}
+          publish_path: ${{ github.workspace }}/artifact/${{ matrix.project_name }}
+          destination_path: ${{ matrix.deploy_testing_path }}
+          skip_items_json: ${{ inputs.skip_items_json }}
+
+  # =======================================
+  # RUN E2E TESTS
+  # =======================================
+  run_e2e_tests:
+    name: "Run E2E Tests"
+    needs: deploy_to_site_test
+    runs-on: [self-hosted, windows, x64, iis-dev]
+    strategy:
+      matrix:
+        test_command: ${{ fromJson(inputs.e2e_tests_json) }}
+    steps:
+      - name: "Skip tests"
+        if: ${{ inputs.branch_name == 'Development' || join(fromJson(inputs.e2e_tests_json), '') == ''}}
+        run: |
+          Write-Host "Skipping real E2E tests."
+
+      - name: "Run E2E Maven Tests"
+        if: ${{ inputs.branch_name == 'Integration/send2' && join(fromJson(inputs.e2e_tests_json), '') != '' }}
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/run-tests@Production
+        with:
+          test_command: ${{ matrix.test_command }}
+
+  # =======================================
+  # CREATE BACKUP
+  # =======================================
+  prepare_backup:
+    name: "Create Backup"
+    needs: [run_e2e_tests] #build_projects, 
+    if: >
+      ${{
+        (inputs.branch_name == 'Integration/send2' &&
+         (needs.build_projects.result == 'success') &&
+         (needs.run_e2e_tests.result == 'success')) ||
+        (inputs.branch_name == 'Development' &&
+         (needs.build_projects.result == 'success'))
+       }}
+    runs-on: ${{ fromJson(inputs.runner_tag) }}
+    strategy:
+      matrix: ${{ fromJson(inputs.projects_json) }}
+      max-parallel: 1
+    steps:
+      - name: "Skipping job"
+        if: ${{ matrix.deploy_target_path == '' || matrix.deploy_target_path == null }}
+        run: |
+          Write-Host "Skipping backups"
+
+      - name: "Create Dynamic Backup Folder"
+        if: ${{ matrix.deploy_target_path != '' && matrix.deploy_target_path != null }}
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/create-backup@Production
+        with:
+          deploy_target_path: ${{ matrix.deploy_target_path }}
+
+  # =======================================
+  # DEPLOY TO IIS (FINAL)
+  # =======================================
+  deploy_to_iis:
+    name: "Deploy to IIS (Final)"
+    needs: [prepare_backup, run_e2e_tests]
+    if: >
+      ${{
+        (inputs.branch_name == 'Integration/send2' &&
+         needs.prepare_backup.result == 'success' &&
+         needs.run_e2e_tests.result == 'success') ||
+        (inputs.branch_name == 'Development' &&
+         needs.prepare_backup.result == 'success')
+      }}
+    runs-on: ${{ fromJson(inputs.runner_tag) }}
+    strategy:
+      matrix: ${{ fromJson(inputs.projects_json) }}
+      max-parallel: 1
+    steps:
+      - name: Skipping deploy to IIS Final
+        if: ${{ matrix.deploy_target_path == '' || matrix.deploy_target_path == null }}
+        run: |
+          Write-Host "Skipping deploy"
+
+      - name: Checking out repository
+        if: ${{ matrix.deploy_target_path != '' && matrix.deploy_target_path != null }}
+        uses: actions/checkout@v4
+
+      - name: "Download Artifact (specific project)"
+        if: ${{ matrix.deploy_target_path != '' && matrix.deploy_target_path != null }}
+        uses: actions/download-artifact@v3
+        env:
+          NODE_TLS_REJECT_UNAUTHORIZED: '0'
+        with:
+          name: ${{ matrix.project_name }}
+          path: ${{ github.workspace }}/artifact/${{ matrix.project_name }}
+
+      - name: "Deploy to IIS"
+        if: ${{ matrix.deploy_target_path != '' && matrix.deploy_target_path != null }}
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/deploy-to-iis@Production
+        with:
+          project_name: ${{ matrix.project_name }}
+          publish_path: ${{ github.workspace }}/artifact/${{ matrix.project_name }}
+          destination_path: ${{ matrix.deploy_target_path }}
+          skip_items_json: ${{ inputs.skip_items_json }}
+
+  # =======================================
+  # RUN SMOKE TESTS
+  # =======================================
+  run_smoke_tests:
+    name: "Run Smoke Tests"
+    needs: deploy_to_iis
+    if: ${{ inputs.branch_name == 'Integration/send2' && join(fromJson(inputs.e2e_tests_json), '') != '' }}
+    runs-on: ${{ fromJson(inputs.runner_tag) }}
+    strategy:
+      matrix:
+        test_command: ${{ fromJson(inputs.e2e_smoke_tests_json) }}
+    steps:
+      - name: "Run Smoke Tests"
+        uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/run-tests@Production
+        with:
+          test_command: ${{ matrix.test_command }}

@@ -1,0 +1,69 @@
+name: "Build .NET Framework Desktop Projects"
+description: "Compila aplicaciones de escritorio (.NET Framework) con ClickOnce y MSI Installer"
+
+inputs:
+  clickonce_sln_path:
+    description: "Ruta del archivo .sln para el proyecto ClickOnce"
+    required: true
+  clickonce_project_path:
+    description: "Ruta del proyecto ClickOnce (.csproj)"
+    required: true
+  msi_project_path:
+    description: "Ruta del proyecto MSI Installer (.vdproj)"
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+
+    # ======================================
+    # Build ClickOnce Project
+    # ======================================
+    - name: Build ClickOnce Project
+      if: ${{ inputs.msi_project_path == '' }}
+      shell: powershell
+      run: |
+        Write-Host "Restoring NuGet packages..." -ForegroundColor Cyan
+        nuget restore "${{ inputs.clickonce_sln_path }}"
+
+        Write-Host "Compiling ClickOnce project..." -ForegroundColor Yellow
+        msbuild "${{ inputs.clickonce_project_path }}" /p:Configuration=Release /p:OutputPath=bin\Release\ /m /verbosity:minimal
+
+        if ($LASTEXITCODE -eq 0) {
+          Write-Host "ClickOnce build completed successfully." -ForegroundColor Green
+        } else {
+          Write-Host "ClickOnce build failed with exit code $LASTEXITCODE." -ForegroundColor Red
+          exit $LASTEXITCODE
+        }
+
+    # ======================================
+    # Build MSI Installer (optional)
+    # ======================================
+    - name: Build MSI Installer
+      if: ${{ inputs.msi_project_path != '' }}
+      shell: powershell
+      run: |
+        $devenv = "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\devenv.com"
+
+        if (-not (Test-Path $devenv)) {
+          Write-Host "Visual Studio Community 2022 not found. Ensure it’s installed with the Installer Projects extension." -ForegroundColor Red
+          exit 1
+        }
+
+        $slnPath = (Resolve-Path "${{ inputs.clickonce_sln_path }}").Path
+        $msiPath = (Resolve-Path "${{ inputs.msi_project_path }}").Path
+
+        Write-Host "Compiling solution..." -ForegroundColor Yellow
+        nuget restore "$slnPath"
+        msbuild "$slnPath" /p:Configuration=Release /p:Platform="Any CPU" /p:OutputPath=bin\Release\ /m /verbosity:minimal
+
+        Write-Host "Building MSI Installer using Visual Studio Community 2022..." -ForegroundColor Yellow
+
+        & "$devenv" "$slnPath" /build "Release" /project "$msiPath"
+
+        if ($LASTEXITCODE -eq 0) {
+          Write-Host "MSI built successfully." -ForegroundColor Green
+        } else {
+          Write-Host "MSI build failed with exit code $LASTEXITCODE." -ForegroundColor Red
+          exit $LASTEXITCODE
+        }   

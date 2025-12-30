@@ -1,0 +1,25 @@
+name: "Build & Test App .Net Framework"
+description: "Construye la aplicación y testea con MSBuild para .NET Framework"
+
+inputs:
+  solution_path:
+    description: "Ruta al .sln de la solución"
+    required: true
+  project_path:
+    description: "Ruta al .csproj"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore NuGet packages
+      shell: powershell
+      run: |
+        Write-Host "Restoring NuGet packages for: ${{ inputs.solution_path }}"
+        nuget restore ${{ inputs.solution_path }}
+
+    - name: Build the app using MSBuild
+      shell: powershell
+      run: |
+        Write-Host "Building solution: ${{ inputs.project_pathh }}"
+        msbuild ${{ inputs.project_path }} /p:Configuration=Release

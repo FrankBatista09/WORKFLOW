@@ -1,0 +1,934 @@
+name: Build ClickOnce Template
+
+on:
+  workflow_call:
+    secrets:
+      CERT_PASSWORD:
+        required: true
+      SQL_PASSWORD:
+        required: true
+      SQL_USERNAME:
+        required: true
+    inputs:
+      projects_json:
+        required: false
+        type: string
+      runner_tag:
+        required: false
+        type: string
+      skip_items_json:
+        description: "JSON array of files/folders to skip during msdeploy"
+        required: false
+        default: "[]"
+        type: string
+      project_compile_info_json:
+        required: false
+        type: string
+      sql_runner_tag: 
+        required: true
+        type: string
+
+jobs:
+  # sql_checkout:
+  #   name: "Checkout SQL branch and list files"
+  #   runs-on: ${{ fromJson(inputs.sql_runner_tag) }}
+  #   env: 
+  #     SQL_USERNAME: ${{ secrets.SQL_USERNAME }}
+  #     SQL_PASSWORD: ${{ secrets.SQL_PASSWORD }}
+  #   steps:
+  #     - name: Checkout Sql branch
+  #       uses: actions/checkout@v4
+  #       with:
+  #         ref: Sql_Test
+  #         persist-credentials: true
+
+  #     - name: Ensure Done folder exists
+  #       shell: powershell
+  #       run: |
+  #         $donePath = Join-Path $env:GITHUB_WORKSPACE "Done"
+          
+  #         if (-not (Test-Path $donePath)) {
+  #           New-Item -ItemType Directory -Path $donePath | Out-Null
+  #           Write-Host "Created Done folder."
+  #         } else {
+  #           Write-Host "Done folder already exists."
+  #         }
+
+  #     - name: Find and execute SQL scripts
+  #       id: exec_scripts
+  #       shell: powershell
+  #       run: |
+  #         $root = $env:GITHUB_WORKSPACE
+  #         $donePath = Join-Path $root "Done"
+  #         $username = '${{ secrets.SQL_USERNAME_KVS_UVC }}'
+  #         $password = '${{ secrets.SQL_PASSWORD_KVS_UVC }}'
+          
+  #         Write-Host "Looking for SQL scripts to execute..."
+
+  #         # Get all scripts NOT inside Done folder
+  #         $scripts = Get-ChildItem -Path $root -Filter *.sql -Recurse |
+  #                   Where-Object { $_.DirectoryName -notlike "*Done*" }
+
+  #         if ($scripts.Count -eq 0) {
+  #           Write-Host "No SQL scripts found. Everything is up to date."
+  #           echo "foundScripts=false" >> $env:GITHUB_OUTPUT
+  #           exit 0
+  #         }
+
+  #         # Skip files containing [IGNORE]
+  #         $scripts = $scripts | Where-Object { $_.Name -notmatch "[IGNORE]" }
+
+  #         # === VALID PATTERN: space + number + space ===
+  #         $validPattern = '\s(0?[1-9]|[1-9][0-9]|[1-9][0-9]{2,})\s'
+
+  #         # VALIDATE + EXTRACT NUMBER
+  #         $validScripts = @()
+
+  #         foreach ($script in $scripts) {
+  #           $name = $script.Name
+
+  #           if ($name -match $validPattern) {
+  #             $num = [int]$matches[1]
+
+  #             if ($num -ge 1) {
+  #               $validScripts += [PSCustomObject]@{
+  #                 Number = $num
+  #                 File   = $script
+  #               }
+  #             }
+  #           }
+  #         }
+
+  #         if ($validScripts.Count -eq 0) {
+  #           Write-Host "No valid SQL scripts found following numbering rule."
+  #           echo "foundScripts=false" >> $env:GITHUB_OUTPUT
+  #           exit 0
+  #         }
+
+  #         # SORT IN ASCENDING ORDER
+  #         $orderedScripts = $validScripts | Sort-Object Number
+
+  #         Write-Host "Scripts to execute in order:"
+  #         $orderedScripts | ForEach-Object { Write-Host "[$($_.Number)] $($_.File.Name)" }
+
+  #         # EXECUTE ONE BY ONE
+  #         foreach ($item in $orderedScripts) {
+  #           $script = $item.File
+  #           $num = $item.Number
+
+  #           Write-Host "==========================================="
+  #           Write-Host "Executing script #$num → $($script.Name)"
+  #           Write-Host "==========================================="
+
+  #           $scriptPath = $script.FullName
+
+  #           & sqlcmd -S localhost -U $username -P $password -i "$scriptPath"
+
+  #           if ($LASTEXITCODE -ne 0) {
+  #             Write-Error "ERROR executing script: $($script.Name)"
+  #             exit 1
+  #           }
+
+  #           Write-Host "Executed successfully → moving to Done folder..."
+  #           Move-Item -Path $scriptPath -Destination $donePath -Force
+  #         }
+
+  #         echo "foundScripts=true" >> $env:GITHUB_OUTPUT
+          
+  #     - name: Commit and push moved scripts
+  #       if: steps.exec_scripts.outputs.foundScripts == 'true'
+  #       shell: powershell
+  #       run: |
+  #         git config user.name "GitHub Actions"
+  #         git config user.email "actions@github.com"
+
+  #         git add .
+
+  #         # Si no hay cambios, evita fallos
+  #         git commit -m "Moved executed SQL scripts to Done [CI]" 2>$null
+  #         if ($LASTEXITCODE -ne 0) {
+  #           Write-Host "No changes to commit."
+  #           exit 0
+  #         }
+
+  #         # Push a la rama Sql_Test usando el token ya cargado por checkout
+  #         git push origin HEAD:Sql_Test
+
+  # build_clickonce:
+  #   name: "Modify Files & Build ClickOnce"
+  #   runs-on:
+  #       group: Code-runners
+  #   strategy:
+  #     matrix: ${{ fromJson(inputs.project_compile_info_json) }}
+  #     max-parallel: 1
+  #   env:
+  #     CERT_PASSWORD: ${{ secrets.CERT_PASSWORD}}
+  #   #needs: sql_checkout
+  #   #if: ${{ needs.sql_scripts_execution.outputs.success == 'true' }}
+
+  #   steps:
+  #     - name: Checkout current branch
+  #       uses: actions/checkout@v4
+
+  #     - name: Generate dynamic version
+  #       id: version
+  #       shell: powershell
+  #       run: |
+  #         $today = Get-Date -Format "yyyy.MM.dd"
+    
+  #         # Obtener el nombre del repositorio
+  #         $repoName = "${{ github.event.repository.name }}"
+          
+  #         # Ruta persistente con nombre del proyecto
+  #         $persistentDir = "C:\GitHubActions\PersistentData"
+  #         $runCounterFile = Join-Path $persistentDir "run-counter-$repoName.txt"
+          
+  #         # Crear directorio si no existe
+  #         if (-not (Test-Path $persistentDir)) {
+  #           New-Item -ItemType Directory -Path $persistentDir -Force | Out-Null
+  #           Write-Host "Created persistent directory: $persistentDir"
+  #         }
+
+  #         Write-Host "Project: $repoName"
+  #         Write-Host "Counter file: $runCounterFile"
+
+  #         # Leer el contador anterior
+  #         if (Test-Path $runCounterFile) {
+  #           $lastLine = Get-Content $runCounterFile | Select-Object -Last 1
+  #           Write-Host "Last version found: $lastLine"
+            
+  #           $parts = $lastLine -split '\.'
+  #           $lastDate = ($parts[0..2] -join '.')
+  #           $lastRun = [int]$parts[3]
+
+  #           if ($lastDate -eq $today) {
+  #             $runNumber = $lastRun + 1
+  #             Write-Host "Same day - incrementing: $lastRun -> $runNumber"
+  #           } else {
+  #             $runNumber = 1
+  #             Write-Host "New day - resetting to 1"
+  #           }
+  #         } else {
+  #           $runNumber = 1
+  #           Write-Host "No previous counter found - starting at 1"
+  #         }
+
+  #         $version = "$today.$runNumber"
+  #         Write-Host "Generated version: $version"
+
+  #         # Guardar el nuevo contador
+  #         $version | Out-File -FilePath $runCounterFile -Encoding UTF8 -Force
+  #         Write-Host "Counter saved to: $runCounterFile"
+
+  #         # Exportar al pipeline
+  #         echo "appVersion=$version" >> $env:GITHUB_OUTPUT
+
+  #     - name: Replace App.config
+  #       shell: powershell
+  #       run: |
+  #         $source = "${{ matrix.appConfigPath }}"
+  #         $destination = "${{ matrix.dest_appConfig_path }}"
+
+  #         if (Test-Path $source) {
+  #           Write-Host "Replacing App.config with $source"
+  #           Copy-Item -Path $source -Destination $destination -Force
+  #         } else {
+  #           Write-Error "App.config not found: $source"
+  #           exit 1
+  #         }
+
+  #     - name: Update AssemblyInfo version
+  #       shell: powershell
+  #       run: |
+  #         $assemblyInfo = "${{ matrix.assemblyInfo_path }}"
+  #         $assemblyVersion = "${{ matrix.assemblyVersion }}"
+  #         $appVersion = "${{ steps.version.outputs.appVersion }}"
+  #         Write-Host "Updating AssemblyVersion to $assemblyVersion"
+  #         Write-Host "Updating FileVersion to $appVersion"
+
+  #         (Get-Content $assemblyInfo) |
+  #           ForEach-Object {
+  #             $_ -replace 'AssemblyVersion\(".*"\)', "AssemblyVersion(`"$assemblyVersion`")" `
+  #                -replace 'AssemblyFileVersion\(".*"\)', "AssemblyFileVersion(`"$appVersion`")"
+  #           } | Set-Content $assemblyInfo
+
+  #     - name: Validate publish directory
+  #       shell: powershell
+  #       run: |
+  #         if (-not (Test-Path "${{ matrix.publishDir }}")) {
+  #           Write-Host "Creating publish directory..."
+  #           New-Item -ItemType Directory -Force -Path "${{ matrix.publishDir }}"
+  #         }
+  #     - name: Setting .csproj and .xml for obfuscation
+  #       shell: pwsh
+  #       run: |
+  #         $csprojPath = "${{ matrix.project_path }}"
+
+  #         if (-not (Test-Path $csprojPath)) {
+  #           Write-Error "csproj not found: $csprojPath"
+  #           exit 1
+  #         }
+
+  #         Write-Host "Loading csproj: $csprojPath"
+
+  #         # ================================
+  #         # Update csproj (AfterCompile)
+  #         # ================================
+  #         [xml]$xml = Get-Content $csprojPath
+  #         $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+  #         $ns.AddNamespace("msb", $xml.DocumentElement.NamespaceURI)
+
+  #         $projectNode = $xml.Project
+  #         $targetNode = $xml.SelectSingleNode("//msb:Target[@Name='AfterCompile']", $ns)
+
+  #         $execCommand = @'
+  #         echo Release@@Any CPU
+  #         if "$(ConfigurationName)" == "Release" (
+  #           if "$(PlatformName)" == "AnyCPU" (
+  #             "$(ProjectDir)_Obfuscar\Obfuscar.Console.exe" "$(ProjectDir)_Obfuscar\obfuscar_Release_Any_CPU.xml"
+  #             xcopy /e /v "$(ProjectDir)obj\Release\Out\" "$(ProjectDir)obj\Release\" /Y
+  #           )
+  #         )
+  #         '@.Trim()
+
+  #         if ($targetNode) {
+  #           Write-Host "AfterCompile already exists, updating..."
+  #           $targetNode.RemoveAll()
+
+  #           $exec = $xml.CreateElement("Exec", $projectNode.NamespaceURI)
+  #           $exec.SetAttribute("Command", $execCommand)
+  #           $targetNode.AppendChild($exec) | Out-Null
+  #         }
+  #         else {
+  #           Write-Host "AfterCompile not found, adding..."
+  #           $target = $xml.CreateElement("Target", $projectNode.NamespaceURI)
+  #           $target.SetAttribute("Name", "AfterCompile")
+
+  #           $exec = $xml.CreateElement("Exec", $projectNode.NamespaceURI)
+  #           $exec.SetAttribute("Command", $execCommand)
+
+  #           $target.AppendChild($exec) | Out-Null
+  #           $projectNode.AppendChild($target) | Out-Null
+  #         }
+
+  #         $xml.Save($csprojPath)
+  #         Write-Host "csproj updated successfully"
+
+  #         # ================================
+  #         # Fix Obfuscar XML using absolute libraries path
+  #         # ================================
+
+  #         $projectDir = Split-Path $csprojPath -Parent
+  #         $repoRoot = Resolve-Path (Join-Path $projectDir "..\..")
+  #         $librariesPath = Join-Path $repoRoot "libraries"
+
+  #         if (-not (Test-Path $librariesPath)) {
+  #           Write-Error "libraries folder not found at repo root: $librariesPath"
+  #           exit 1
+  #         }
+
+  #         Write-Host "libraries detected at: $librariesPath"
+
+  #         $obfuscarXml = Join-Path $projectDir "_Obfuscar\obfuscar.xml"
+
+  #         if (-not (Test-Path $obfuscarXml)) {
+  #           Write-Error "Obfuscar config not found: $obfuscarXml"
+  #           exit 1
+  #         }
+
+  #         Write-Host "Updating Obfuscar XML AssemblySearchPath with absolute path..."
+
+  #         [xml]$obfXml = Get-Content $obfuscarXml
+  #         $nodes = $obfXml.SelectNodes("//AssemblySearchPath")
+
+  #         foreach ($node in $nodes) {
+  #           if ($node.path -match "libraries") {
+  #             Write-Host "Rewriting AssemblySearchPath:"
+  #             Write-Host "    Old: $($node.path)"
+  #             $node.path = "$librariesPath\"
+  #             Write-Host "    New: $librariesPath\"
+  #           }
+  #         }
+
+  #         $obfXml.Save($obfuscarXml)
+  #         Write-Host "obfuscar.xml updated with absolute libraries path"
+      
+  #     - name: Restore NuGet packages
+  #       run: nuget restore "${{ matrix.sln_path }}"
+
+  #     - name: Build and Publish ClickOnce
+  #       shell: powershell
+  #       run: |
+  #         $certPath = Resolve-Path '${{ matrix.cert_path }}'
+  #         $certPasswordPlain = "${{ secrets.CERT_PASSWORD }}"
+  #         $securePassword = ConvertTo-SecureString $certPasswordPlain -AsPlainText -Force
+  #         $appVersion = '${{ steps.version.outputs.appVersion }}'
+
+  #         Write-Host "Importing certificate from $certPath..."
+  #         $importedCert = Import-PfxCertificate -FilePath $certPath -CertStoreLocation Cert:\CurrentUser\My -Password $securePassword
+  #         if (-not $importedCert) {
+  #           Write-Error "Certificate import failed."
+  #           exit 1
+  #         }
+
+  #         $thumbprint = $importedCert.Thumbprint
+  #         $subject = $importedCert.Subject
+  #         Write-Host "Imported certificate: $subject"
+  #         Write-Host "Thumbprint: $thumbprint"
+
+  #         Start-Sleep -Seconds 5
+
+  #         Write-Host "Building ClickOnce package with version $appVersion"
+
+  #         msbuild '${{ matrix.project_path }}' `
+  #           /t:Publish `
+  #           /p:Configuration='Release' `
+  #           /p:Platform='AnyCPU' `
+  #           /p:PublishDir='${{ matrix.publishDir }}' `
+  #           /p:InstallUrl='${{ matrix.installUrl }}' `
+  #           /p:ApplicationVersion="$appVersion" `
+  #           /p:MinimumRequiredVersion="$appVersion" `
+  #           /p:OutputPath='bin\Release' `
+  #           /p:SignManifests=true `
+  #           /p:ManifestKeyFile= `
+  #           /p:ManifestKeyPassword= `
+  #           /p:ManifestCertificateStoreName="My" `
+  #           /p:ManifestCertificateSubjectName="$subject" `
+  #           /p:ManifestCertificateThumbprint="$thumbprint" `
+  #           /v:minimal 
+            
+  #     - name: Generate custom publish.htm
+  #       shell: pwsh
+  #       run: |
+  #         $projectPath = "${{ matrix.project_path }}"
+  #         $publishDir = "${{ matrix.publishDir }}"
+  #         $version = "${{ steps.version.outputs.appVersion }}"
+
+  #         # Leer metadatos desde el .csproj
+  #         [xml]$proj = Get-Content $projectPath
+  #         $propertyGroups = $proj.Project.PropertyGroup
+
+  #         $appName = ($propertyGroups.ProductName | Where-Object { $_ }) 
+  #         if (-not $appName) { $appName = (Split-Path $projectPath -LeafBase) }
+
+  #         $publisher = ($propertyGroups.PublisherName | Where-Object { $_ })
+  #         if (-not $publisher) { $publisher = "Gbs International Inc" }
+
+  #         $framework = ($propertyGroups.TargetFrameworkVersion | Where-Object { $_ })
+  #         if (-not $framework) { $framework = "v4.5.2" }
+
+  #         $applicationFile = Get-ChildItem -Path $publishDir -Filter "*.application" | Select-Object -First 1
+  #         if (-not $applicationFile) {
+  #             Write-Error "No se encontró ningún archivo .application en: $publishDir"
+  #             exit 1
+  #         }
+
+  #         $applicationName = $applicationFile.Name
+  #         Write-Host "Archivo .application detectado: $applicationName"
+
+  #         Write-Host "App Name: $appName"
+  #         Write-Host "Publisher: $publisher"
+  #         Write-Host "Version: $version"
+  #         Write-Host "Framework: $framework"
+
+  #         # Extraer BootstrapperPackages del .csproj
+  #         $bootstrapperPackages = $proj.Project.ItemGroup.BootstrapperPackage
+  #         $prerequisites = @()
+
+  #         if ($bootstrapperPackages) {
+  #           foreach ($package in $bootstrapperPackages) {
+  #             $install = $package.Install
+  #             # Solo incluir paquetes con Install="true"
+  #             if ($install -eq "true") {
+  #               $productName = $package.ProductName
+  #               if ($productName) {
+                  
+  #                 # Eliminar todo desde el primer % hasta el final (quita la arquitectura)
+  #                 if ($productName -match '(.+?)\s*%') {
+  #                   $productName = $matches[1].Trim()
+  #                 }
+                  
+  #                 $prerequisites += $productName
+  #                 Write-Host "Prerequisite found: $productName"
+  #               }
+  #             }
+  #           }
+  #         }
+
+  #         # Si no hay bootstrapper packages, usar el framework como fallback
+  #         if ($prerequisites.Count -eq 0) {
+  #           $frameworkDisplay = switch -Regex ($framework) {
+  #             "v4.5"   { "Microsoft .NET Framework 4.5" }
+  #             "v4.5.2" { "Microsoft .NET Framework 4.5.2" }
+  #             "v4.6"   { "Microsoft .NET Framework 4.6" }
+  #             "v4.7"   { "Microsoft .NET Framework 4.7" }
+  #             "v4.7.2" { "Microsoft .NET Framework 4.7.2" }
+  #             "v4.8"   { "Microsoft .NET Framework 4.8" }
+  #             default  { "Microsoft .NET Framework" }
+  #           }
+  #           $prerequisites += $frameworkDisplay
+  #           Write-Host "No bootstrapper packages found, using framework: $frameworkDisplay"
+  #         }
+
+  #         # Generar lista HTML de prerequisitos
+  #         $prerequisitesHtml = ($prerequisites | ForEach-Object { "<LI>$_</LI>" }) -join "`n"
+
+  #         Write-Host "Prerequisites HTML generated"
+
+  #         # Asegurar directorio de publicación
+  #         if (-not (Test-Path $publishDir)) {
+  #           New-Item -ItemType Directory -Force -Path $publishDir | Out-Null
+  #         }
+
+  #         # Generar HTML dinámico
+  #         $html = @"
+  #         <HTML>
+  #           <HEAD>
+  #             <TITLE>${appName}</TITLE>
+  #             <META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=utf-8" />
+  #             <STYLE TYPE="text/css">
+  #         <!--
+  #         BODY{margin-top:20px; margin-left:20px; margin-right:20px; color:#000000; font-family:Tahoma; background-color:white}
+  #         A:link {font-weight:normal; color:#000066; text-decoration:none}
+  #         A:visited {font-weight:normal; color:#000066; text-decoration:none}
+  #         A:active {font-weight:normal; text-decoration:none}
+  #         A:hover {font-weight:normal; color:#FF6600; text-decoration:none}
+  #         P {margin-top:0px; margin-bottom:12px; color:#000000; font-family:Tahoma}
+  #         PRE {border-right:#f0f0e0 1px solid; padding-right:5px; border-top:#f0f0e0 1px solid; margin-top:-5px; padding-left:5px; font-size:x-small; padding-bottom:5px; border-left:#f0f0e0 1px solid; padding-top:5px; border-bottom:#f0f0e0 1px solid; font-family:Courier New; background-color:#e5e5cc}
+  #         TD {font-size:12px; color:#000000; font-family:Tahoma}
+  #         H2 {border-top: #003366 1px solid; margin-top:25px; font-weight:bold; font-size:1.5em; margin-bottom:10px; margin-left:-15px; color:#003366}
+  #         H3 {margin-top:10px; font-size: 1.1em; margin-bottom: 10px; margin-left: -15px; color: #000000}
+  #         UL {margin-top:10px; margin-left:20px}
+  #         OL {margin-top:10px; margin-left:20px}
+  #         LI {margin-top:10px; color: #000000}
+  #         FONT.value {font-weight:bold; color:darkblue}
+  #         FONT.key {font-weight: bold; color: darkgreen}
+  #         .divTag {border:1px; border-style:solid; background-color:#FFFFFF; text-decoration:none; height:auto; width:auto; background-color:#cecece}
+  #         .BannerColumn {background-color:#000000}
+  #         .Banner {border:0; padding:0; height:8px; margin-top:0px; color:#ffffff; filter:progid:DXImageTransform.Microsoft.Gradient(GradientType=1,StartColorStr='#1c5280',EndColorStr='#FFFFFF');}
+  #         .BannerTextCompany {font:bold; font-size:18pt; color:#cecece; font-family:Tahoma; height:0px; margin-top:0; margin-left:8px; margin-bottom:0; padding:0px; white-space:nowrap; filter:progid:DXImageTransform.Microsoft.dropshadow(OffX=2,OffY=2,Color='black',Positive='true');}
+  #         .BannerTextApplication {font:bold; font-size:18pt; font-family:Tahoma; height:0px; margin-top:0; margin-left:8px; margin-bottom:0; padding:0px; white-space:nowrap; filter:progid:DXImageTransform.Microsoft.dropshadow(OffX=2,OffY=2,Color='black',Positive='true');}
+  #         .BannerText {font:bold; font-size:18pt; font-family:Tahoma; height:0px; margin-top:0; margin-left:8px; margin-bottom:0; padding:0px; filter:progid:DXImageTransform.Microsoft.dropshadow(OffX=2,OffY=2,Color='black',Positive='true');}
+  #         .BannerSubhead {border:0; padding:0; height:16px; margin-top:0px; margin-left:10px; color:#ffffff; filter:progid:DXImageTransform.Microsoft.Gradient(GradientType=1,StartColorStr='#4B3E1A',EndColorStr='#FFFFFF');}
+  #         .BannerSubheadText {font:bold; height:11px; font-size:11px; font-family:Tahoma; margin-top:1; margin-left:10; filter:progid:DXImageTransform.Microsoft.dropshadow(OffX=2,OffY=2,Color='black',Positive='true');}
+  #         .FooterRule {border:0; padding:0; height:1px; margin:0px; color:#ffffff; filter:progid:DXImageTransform.Microsoft.Gradient(GradientType=1,StartColorStr='#4B3E1A',EndColorStr='#FFFFFF');}
+  #         .FooterText {font-size:11px; font-weight:normal; text-decoration:none; font-family:Tahoma; margin-top:10; margin-left:0px; margin-bottom:2; padding:0px; color:#999999; white-space:nowrap}
+  #         .FooterText A:link {font-weight:normal; color:#999999; text-decoration:underline}
+  #         .FooterText A:visited {font-weight:normal; color:#999999; text-decoration:underline}
+  #         .FooterText A:active {font-weight:normal; text-decoration:underline}
+  #         .FooterText A:hover {font-weight:normal; color:#FF6600; text-decoration:underline}
+  #         .ClickOnceInfoText {font-size:11px; font-weight:normal; text-decoration:none; font-family:Tahoma; margin-top:0; margin-right:2px; margin-bottom:0; padding:0px; color:#000000}
+  #         .InstallTextStyle {font:bold; font-size:14pt; font-family:Tahoma; a:#FF0000; text-decoration:None}
+  #         .DetailsStyle {margin-left:30px}
+  #         .ItemStyle {margin-left:-15px; font-weight:bold}
+  #         .StartColorStr {background-color:#4B3E1A}
+  #         .JustThisApp A:link {font-weight:normal; color:#000066; text-decoration:underline}
+  #         .JustThisApp A:visited {font-weight:normal; color:#000066; text-decoration:underline}
+  #         .JustThisApp A:active {font-weight:normal; text-decoration:underline}
+  #         .JustThisApp A:hover {font-weight:normal; color:#FF6600; text-decoration:underline}
+  #         -->
+
+  #         </STYLE>
+
+  #         <SCRIPT LANGUAGE="JavaScript">
+  #         <!--
+  #         runtimeVersion = "${framework}";
+  #         checkClient = false;
+  #         directLink = "${applicationName}.application";
+  #         -->
+  #         </SCRIPT>
+
+  #         </HEAD>
+  #           <BODY ONLOAD="Initialize()">
+  #             <TABLE WIDTH="100%" CELLPADDING="0" CELLSPACING="2" BORDER="0">
+
+  #         <!-- Begin Banner -->
+  #         <TR><TD><TABLE CELLPADDING="2" CELLSPACING="0" BORDER="0" BGCOLOR="#cecece" WIDTH="100%"><TR><TD><TABLE BGCOLOR="#1c5280" WIDTH="100%" CELLPADDING="0" CELLSPACING="0" BORDER="0"><TR><TD CLASS="Banner" /></TR><TR><TD CLASS="Banner"><SPAN CLASS="BannerTextCompany">${publisher}</SPAN></TD></TR><TR><TD CLASS="Banner"><SPAN CLASS="BannerTextApplication">${appName}</SPAN></TD></TR><TR><TD CLASS="Banner" ALIGN="RIGHT" /></TR></TABLE></TD></TR></TABLE></TD></TR>
+  #         <!-- End Banner -->
+
+
+  #         <!-- Begin Dialog -->
+  #         <TR><TD ALIGN="LEFT"><TABLE CELLPADDING="2" CELLSPACING="0" BORDER="0" WIDTH="540"><TR><TD WIDTH="496">
+
+  #         <!-- Begin AppInfo -->
+  #         <TABLE><TR><TD COLSPAN="3">&nbsp;</TD></TR><TR><TD><B>Name:</B></TD><TD WIDTH="5"><SPACER TYPE="block" WIDTH="10" /></TD><TD>${appName}</TD></TR><TR><TD COLSPAN="3">&nbsp;</TD></TR><TR><TD><B>Version:</B></TD><TD WIDTH="5"><SPACER TYPE="block" WIDTH="10" /></TD><TD>${version}</TD></TR><TR><TD COLSPAN="3">&nbsp;</TD></TR><TR><TD><B>Publisher:</B></TD><TD WIDTH="5"><SPACER TYPE="block" WIDTH="10" /></TD><TD>${publisher}</TD></TR><tr><td colspan="3">&nbsp;</td></tr></TABLE>
+  #         <!-- End AppInfo -->
+
+
+  #         <!-- Begin Prerequisites -->
+  #         <TABLE ID="BootstrapperSection" BORDER="0"><TR><TD COLSPAN="2">The following prerequisites are required:</TD></TR><TR><TD WIDTH="10">&nbsp;</TD><TD><UL>
+  #         ${prerequisitesHtml}
+  #         </UL></TD></TR><TR><TD COLSPAN="2">
+  #         If these components are already installed, you can <SPAN CLASS="JustThisApp"><A HREF="${applicationName}">launch</A></SPAN> the application now. Otherwise, click the button below to install the prerequisites and run the application.
+  #         </TD></TR><TR><TD COLSPAN="2">&nbsp;</TD></TR></TABLE>
+  #         <!-- End Prerequisites -->
+
+
+  #         </TD></TR></TABLE>
+  #         <!-- Begin Buttons -->
+  #         <TR><TD ALIGN="LEFT"><TABLE CELLPADDING="2" CELLSPACING="0" BORDER="0" WIDTH="540" STYLE="cursor:hand" ONCLICK="window.navigate(InstallButton.href)"><TR><TD ALIGN="LEFT"><TABLE CELLPADDING="1" BGCOLOR="#333333" CELLSPACING="0" BORDER="0"><TR><TD><TABLE CELLPADDING="1" BGCOLOR="#cecece" CELLSPACING="0" BORDER="0"><TR><TD><TABLE CELLPADDING="1" BGCOLOR="#efefef" CELLSPACING="0" BORDER="0"><TR><TD WIDTH="20"><SPACER TYPE="block" WIDTH="20" HEIGHT="1" /></TD><TD><A ID="InstallButton" HREF="setup.exe">Install</A></TD><TD width="20"><SPACER TYPE="block" WIDTH="20" HEIGHT="1" /></TD></TR></TABLE></TD></TR></TABLE></TD></TR></TABLE></TD><TD WIDTH="15%" ALIGN="right" /></TR></TABLE></TD></TR>
+  #         <!-- End Buttons -->
+  #         </TD></TR>
+  #         <!-- End Dialog -->
+
+
+
+  #         <!-- Spacer Row -->
+  #         <TR><TD>&nbsp;</TD></TR>
+
+  #         <TR><TD>
+  #         <!-- Begin Footer -->
+  #         <TABLE WIDTH="100%" CELLPADDING="0" CELLSPACING="0" BORDER="0" BGCOLOR="#ffffff"><TR><TD HEIGHT="5"><SPACER TYPE="block" HEIGHT="5" /></TD></TR><TR><TD CLASS="FooterText" ALIGN="center"><A HREF="https://go.microsoft.com/fwlink/?LinkId=154571">ClickOnce and .NET Framework Resources</A>
+  #         </TD></TR><TR><TD HEIGHT="5"><SPACER TYPE="block" HEIGHT="5" /></TD></TR><TR><TD HEIGHT="1" bgcolor="#cecece"><SPACER TYPE="block" HEIGHT="1" /></TD></TR></TABLE>
+  #         <!-- End Footer -->
+  #         </TD></TR>
+
+  #         </TABLE>
+  #           </BODY>
+  #         </HTML>
+  #         "@
+
+  #         $outputFile = Join-Path $publishDir "publish.htm"
+  #         $html | Out-File -FilePath $outputFile -Encoding UTF8 -Force
+  #         Write-Host "Custom publish.htm generated at: $outputFile"
+
+  #     - name: Update MSI Version and GUIDs
+  #       shell: pwsh
+  #       run: |
+  #         $vdprojPath = '${{ matrix.msi_project_path }}'
+  #         $fullVersion = '${{ steps.version.outputs.appVersion }}'
+
+  #         if (-not (Test-Path $vdprojPath)) {
+  #           Write-Error "No se encontró el archivo .vdproj en la ruta $vdprojPath"
+  #           exit 1
+  #         }
+
+  #         Write-Host "Actualizando versión del MSI usando: $fullVersion"
+
+  #         # Extraer partes de la versión completa (YYYY.MM.DD.RUN)
+  #         $parts = $fullVersion -split '\.'
+  #         if ($parts.Length -lt 3) {
+  #           Write-Error "Formato de versión inesperado: $fullVersion"
+  #           exit 1
+  #         }
+
+  #         $shortYear = $parts[0][-2..-1] -join ''   # "25"
+  #         $month = $parts[1].PadLeft(2, '0')        # "11"
+
+  #         $dayInt = [int]$parts[2]                  # Día (ej: 20)
+  #         $runInt = if ($parts.Length -ge 4) { [int]$parts[3] } else { 1 }
+
+  #         # Cálculo del bloque final (día * 10 + corrida)
+  #         # Ejemplo: día=20, corrida=1 → 201
+  #         $numericLastBlock = ($dayInt * 10) + $runInt
+  #         if ($numericLastBlock -gt 999) {
+  #           Write-Error "El bloque final del ProductVersion excede el límite (999). Valor: $numericLastBlock"
+  #           exit 1
+  #         }
+
+  #         $lastBlock = "{0:D3}" -f $numericLastBlock
+  #         $newVersion = "$shortYear.$month.$lastBlock"
+
+  #         Write-Host "Nueva versión MSI: $newVersion"
+
+  #         # Generar nuevos GUIDs
+  #         $newProductCode = [guid]::NewGuid().ToString().ToUpper()
+  #         $newPackageCode = [guid]::NewGuid().ToString().ToUpper()
+
+  #         Write-Host "ProductCode: {$newProductCode}"
+  #         Write-Host "PackageCode: {$newPackageCode}"
+
+  #         # Leer y reemplazar en el archivo .vdproj
+  #         $content = Get-Content $vdprojPath -Raw
+
+  #         $content = $content -replace '"ProductVersion" = "8:[^"]+"', "`"ProductVersion`" = `"8:$newVersion`""
+  #         $content = $content -replace '"ProductCode" = "8:{[^}]+}"', "`"ProductCode`" = `"8:{$newProductCode}`""
+  #         $content = $content -replace '"PackageCode" = "8:{[^}]+}"', "`"PackageCode`" = `"8:{$newPackageCode}`""
+
+  #         $content | Set-Content $vdprojPath -Encoding UTF8
+
+  #         Write-Host "Archivo .vdproj actualizado correctamente"
+  #         Write-Host "ProductVersion: $newVersion"
+  #         Write-Host "ProductCode y PackageCode regenerados"
+
+          
+  #     - name: Build MSI Installer
+  #       shell: powershell
+  #       run: |
+  #         # Ruta absoluta al devenv.com (necesario para buildear .vdproj)
+  #         $devenv = "C:\Program Files\Microsoft Visual Studio\2022\Community\Common7\IDE\devenv.com"
+
+  #         if (-not (Test-Path $devenv)) {
+  #           Write-Error "Visual Studio 2022 Community con Installer Projects no está instalado."
+  #           exit 1
+  #         }
+
+  #         # Rutas
+  #         $slnPath = (Resolve-Path "${{ matrix.sln_path }}").Path
+  #         $msiPath = (Resolve-Path "${{ matrix.msi_project_path }}").Path
+  #         $outputDir = "C:\test\msi"
+
+  #         Write-Host "Building MSI from $msiPath"
+  #         New-Item -ItemType Directory -Force -Path $outputDir | Out-Null
+
+  #         # Ejecutar build del proyecto MSI
+  #         & "$devenv" "$slnPath" /Build "Release" /Project "$msiPath"
+
+  #         if ($LASTEXITCODE -ne 0) {
+  #           Write-Error "MSI build failed."
+  #           exit 1
+  #         }
+
+  #         Write-Host "MSI successfully built. Contents:"
+  #         Get-ChildItem -Path $outputDir -Filter *.msi -Recurse | Select-Object FullName
+            
+      # - name: Compress ClickOnce artifact
+      #   shell: pwsh
+      #   run: |
+      #     $publishDir = "${{ matrix.publishDir }}"
+      #     $zipPath = "ClickOnce-Package.zip"
+
+      #     Write-Host "Publishing folder: $publishDir"
+
+      #     # Compress the entire ClickOnce publish folder
+      #     Compress-Archive -Path "$publishDir\*" -DestinationPath $zipPath -Force
+
+      #     Write-Host "Created $zipPath"
+
+      # - name: Upload ClickOnce artifact
+      #   uses: actions/upload-artifact@v3
+      #   env:
+      #     NODE_TLS_REJECT_UNAUTHORIZED: '0'
+      #     ACTIONS_ARTIFACT_UPLOAD_CHUNK_SIZE: 104857600
+      #   with:
+      #     name: ClickOnce-Package
+      #     path: ClickOnce-Package.zip
+      #     if-no-files-found: error
+
+      
+      # - name: Navegando MSI installer path
+      #   shell: powershell
+      #   id: find_msi
+      #   run: |
+      #     # Derivar carpeta base del proyecto MSI
+      #     $msiProjectPath = "${{ matrix.msi_project_path }}"
+      #     $msiDir = Split-Path $msiProjectPath -Parent
+      #     $releaseDir = Join-Path $msiDir "Release"
+
+      #     Write-Host "Searching for MSI files in: $releaseDir"
+
+      #     if (-not (Test-Path $releaseDir)) {
+      #       Write-Error "Release directory not found: $releaseDir"
+      #       exit 1
+      #     }
+
+      #     $msiFiles = Get-ChildItem -Path $releaseDir -Filter *.msi -Recurse
+      #     if (-not $msiFiles) {
+      #       Write-Error "No MSI files found in $releaseDir"
+      #       exit 1
+      #     }
+
+      #     Write-Host "Found the following MSI files:"
+      #     $msiFiles | ForEach-Object { Write-Host " - $($_.FullName)" }
+
+      #     echo "releaseDir=$releaseDir" >> $env:GITHUB_OUTPUT
+
+      # - name: Compress MSI artifact
+      #   shell: pwsh
+      #   run: |
+      #     $msiPath = "${{ steps.find_msi.outputs.releaseDir }}"
+      #     $zipPath = "MSI-Installer.zip"
+
+      #     Write-Host "MSI folder: $msiPath"
+
+      #     # Compress the MSI files
+      #     Compress-Archive -Path "$msiPath\*.msi" -DestinationPath $zipPath -Force
+
+      #     Write-Host "Created $zipPath"
+      
+      # - name: Upload MSI artifact
+      #   uses: actions/upload-artifact@v3
+      #   env:
+      #     NODE_TLS_REJECT_UNAUTHORIZED: '0'
+      #     ACTIONS_ARTIFACT_UPLOAD_CHUNK_SIZE: 104857600
+      #   with:
+      #     name: MSI-Installer
+      #     path: MSI-Installer.zip
+      #     if-no-files-found: error
+
+  combine_matrix:
+      name: "🧩 Combine Matrix"
+      #needs: build_clickonce
+      runs-on: 
+        group: Code-runners
+      outputs:
+        matrix_json: ${{ steps.combine.outputs.matrix_json }}
+      steps:
+        - name: Combine runners and projects preserving order
+          id: combine
+          shell: pwsh
+          run: |
+            Write-Host "🔄 Combining runners and projects (preserving order)..."
+
+            # Leer los JSONs exactamente como los pasa el pipeline consumidor
+            $projects = (ConvertFrom-Json @'
+            ${{ inputs.projects_json }}
+            '@).include
+            $runners = (ConvertFrom-Json @'
+            ${{ inputs.runner_tag }}
+            '@).include
+
+            $combined = @()
+            $runnerIndex = 0
+            foreach ($runner in $runners) {
+              $projectIndex = 0
+              foreach ($proj in $projects) {
+                $combined += [ordered]@{
+                  order        = "$runnerIndex-$projectIndex"
+                  runner_index = $runnerIndex
+                  project_index = $projectIndex
+                  project      = $proj
+                  runner       = $runner
+                }
+                $projectIndex++
+              }
+              $runnerIndex++
+            }
+
+            # Mantener el orden en la salida
+            $combined = $combined | Sort-Object order
+
+            $json = $combined | ConvertTo-Json -Compress -Depth 10
+            echo "matrix_json=$json" >> $env:GITHUB_OUTPUT
+
+            Write-Host "✅ Ordered combined matrix:"
+            Write-Host $json
+
+  deploy_installers:
+    name: "🚀 Deploy Installers"
+    needs: combine_matrix
+    strategy:
+      matrix:
+        include: ${{ fromJson(needs.combine_matrix.outputs.matrix_json) }}
+      max-parallel: 1
+    runs-on: ${{ matrix.runner.labels[*] }}
+
+    steps:    
+    - uses: actions/checkout@v4
+    
+    - name: Debug - Show all variables
+      shell: powershell
+      run: |
+        Write-Host "Runner index: ${{ matrix.runner_index }}"
+        Write-Host "Project index: ${{ matrix.project_index }}"
+        Write-Host "Runner labels: ${{ matrix.runner.labels }}"
+        Write-Host "Project name: ${{ matrix.project.project_name }}"
+        Write-Host "Target path: ${{ matrix.project.deploy_target_path }}"
+
+    - name: "Debug - Show all variables"
+      shell: powershell
+      run: |
+        Write-Host "=========================================="
+        Write-Host "           DEPLOYMENT VARIABLES          "
+        Write-Host "=========================================="
+        Write-Host ""
+        
+        Write-Host "📦 PROJECT INFORMATION:"
+        Write-Host "  Project Name:        ${{ matrix.project.project_name }}"
+        Write-Host "  Artifact Name:       ${{ matrix.project.artifact_name }}"
+        Write-Host ""
+        
+        Write-Host "📂 PATHS:"
+        Write-Host "  GitHub Workspace:    ${{ github.workspace }}"
+        Write-Host "  Publish Path:        ${{ github.workspace }}/artifact/${{ matrix.project.artifact_name }}"
+        Write-Host "  Destination Path:    ${{ matrix.project.deploy_target_path }}"
+        Write-Host ""
+        
+        Write-Host "⚙️ CONFIGURATION:"
+        Write-Host "  Skip Items JSON:     ${{ inputs.skip_items_json }}"
+        Write-Host ""
+        
+        Write-Host "🔍 GITHUB CONTEXT:"
+        Write-Host "  Repository:          ${{ github.repository }}"
+        Write-Host "  Branch:              ${{ github.ref_name }}"
+        Write-Host "  Commit SHA:          ${{ github.sha }}"
+        Write-Host "  Actor:               ${{ github.actor }}"
+        Write-Host "  Run Number:          ${{ github.run_number }}"
+        Write-Host ""
+        
+        Write-Host "=========================================="
+        Write-Host ""
+        
+        # Verificar que los directorios existen
+        Write-Host "📋 VERIFICATION:"
+        
+        $artifactPath = "${{ github.workspace }}/artifact/${{ matrix.project.artifact_name }}"
+        if (Test-Path $artifactPath) {
+          Write-Host "  ✅ Artifact path exists: $artifactPath"
+          Write-Host "  Files in artifact:"
+          Get-ChildItem $artifactPath -Recurse | Select-Object -First 10 | ForEach-Object {
+            Write-Host "     - $($_.Name)"
+          }
+        } else {
+          Write-Host "  ❌ Artifact path NOT found: $artifactPath"
+        }
+        
+        Write-Host ""
+        
+        $destPath = "${{ matrix.project.deploy_target_path }}"
+        if (Test-Path $destPath) {
+          Write-Host "  ✅ Destination path exists: $destPath"
+        } else {
+          Write-Host "  ⚠️  Destination path does NOT exist: $destPath"
+          Write-Host "     (Will be created during deployment)"
+        }
+        
+        Write-Host ""
+        Write-Host "=========================================="
+
+  # deploy_installers:
+  #   name: "🚀 Deploy Installers"
+  #   needs: build_clickonce
+  #   runs-on: ${{ fromJson(inputs.runner_tag) }}
+  #   strategy:
+  #     matrix: ${{ fromJson(inputs.projects_json) }}
+  #     max-parallel: 1
+
+  #   steps:
+  #     - uses: actions/checkout@v4
+
+  #     - name: "Downloading artifacts"
+  #       uses: actions/download-artifact@v3
+  #       env:
+  #         NODE_TLS_REJECT_UNAUTHORIZED: '0'
+  #       with:
+  #         name: ${{ matrix.artifact_name}}
+  #         path: ${{ github.workspace }}/artifact/${{ matrix.artifact_name}}
+
+  #     - name: "Extract artifact ZIP"
+  #       shell: pwsh
+  #       run: |
+  #         $artifactPath = "${{ github.workspace }}/artifact/${{ matrix.artifact_name }}"
+  #         $zipFile = Get-ChildItem -Path $artifactPath -Filter *.zip | Select-Object -First 1
+
+  #         if (-not $zipFile) {
+  #           Write-Host "No ZIP file found in: $artifactPath"
+  #           exit 1
+  #         }
+
+  #         Write-Host "ZIP encontrado: $($zipFile.FullName)"
+  #         Write-Host "Extrayendo en: $artifactPath"
+
+  #         Expand-Archive -Path $zipFile.FullName -DestinationPath $artifactPath -Force
+  #         Remove-Item $zipFile.FullName -Force
+  #         Write-Host "ZIP eliminado después de la extracción."
+
+  #     - name: "Deploy to IIS"
+  #       uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/deploy-to-iis@Production
+  #       with:
+  #         project_name: ${{ matrix.project_name }}
+  #         publish_path: ${{ github.workspace }}/artifact/${{ matrix.artifact_name }}
+  #         destination_path: ${{ matrix.deploy_target_path }}
+  #         skip_items_json: ${{ inputs.skip_items_json }}
+
+      

@@ -1,0 +1,93 @@
+name: "CI & CodeQL Template - Desktop Projects"
+
+on:
+  workflow_call:
+    inputs:
+      project_paths:
+        required: true
+        type: string
+      clickonce_project:
+        required: false
+        type: string
+      clickonce_solution:
+        required: false
+        type: string
+      msi_path:
+        required: false
+        type: string
+
+jobs:
+    build_projects:
+        name: "Build Projects"
+        runs-on: 
+            group: Code-runners
+        strategy:
+            matrix: 
+                project: ${{ fromJson(inputs.project_paths) }}
+
+        steps:
+            - name: 🧩 Checkout repository
+              uses: actions/checkout@v4
+
+            - name: 🏗️ Build via Composite
+              uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/build-dotnet-framework@Production
+              with:
+                project_path: ${{  matrix.project.project_path }}
+                solution_path: ${{  matrix.project.solution_path }}
+    
+    build_installers:
+        name: "Build installers"
+        needs: build_projects
+        runs-on:
+            group: Code-runners
+        steps:
+            # - name: Fix OutOfProcBuild for all contexts
+            #   shell: powershell
+            #   run: |
+            #     reg add "HKLM\SOFTWARE\Microsoft\VisualStudio\17.0_Config\MSBuild" /v EnableOutOfProcBuild /t REG_DWORD /d 0 /f
+
+            - name: Checkout Repository
+              uses: actions/checkout@v4
+
+            - name: Build ClickOnce
+              uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/build-installers@Production
+              with:
+                clickonce_project_path: ${{ inputs.clickonce_project }}
+                clickonce_sln_path: ${{ inputs.clickonce_solution }}
+                    
+            - name: Build msi
+              uses: GBS-International-Inc/WorkFlows_Templates/.github/actions/build-installers@Production
+              with:
+                msi_project_path: ${{ inputs.msi_path }}
+                clickonce_sln_path: ${{ inputs.clickonce_solution }} 
+
+
+    # codeql-analysis:
+    #     runs-on:
+    #         group: Code-runners
+    #     permissions:
+    #         actions: read
+    #         contents: read
+    #         security-events: write
+    #     steps:
+    #     - uses: actions/checkout@v4
+
+    #     - name: Initialize CodeQL
+    #       uses: github/codeql-action/init@v3
+    #       with:
+    #         languages: ${{ inputs.codeql_languages }} 
+    #         queries: security-and-quality
+    #       # env:
+    #       #   NODE_TLS_REJECT_UNAUTHORIZED: '0'
+
+    #     # Intentar autobuild
+    #     - name: CodeQL Autobuild
+    #       id: autobuild
+    #       uses: github/codeql-action/autobuild@v3
+    #       # env:
+    #       #   NODE_TLS_REJECT_UNAUTHORIZED: '0'
+
+    #     - name: Perform CodeQL Analysis
+    #       uses: github/codeql-action/analyze@v3
+    #       # env:
+    #       #   NODE_TLS_REJECT_UNAUTHORIZED: '0'

@@ -1,0 +1,23 @@
+name: "Build & Run"
+description: "Construye la aplicacion y testea"
+
+inputs:
+    project_path:
+      description: "Ruta al .csproj"
+      required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Restore app
+      shell: powershell
+      run: |
+        Write-Host "Restoring project: ${{ inputs.project_path }}"
+        dotnet restore ${{ inputs.project_path }}
+
+    - name: Build the app
+      shell: powershell
+      run: |
+        Write-Host "Building project: ${{ inputs.project_path }}"
+        dotnet build ${{ inputs.project_path }} --no-restore --configuration Release
+
